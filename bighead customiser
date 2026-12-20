@@ -1,4 +1,4 @@
--- Big Head Customizer v5 (client-side, visual only)
+-- Big Head Customizer v6 (client-side, visual only)
 -- Put this in StarterPlayer > StarterPlayerScripts as a LocalScript
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -32,24 +32,38 @@ local function removeCollider(head)
 	end
 end
 
+-- Upright round "puck" shaped like a head (flat top to stand on, round sides)
+local UPRIGHT = CFrame.Angles(0, 0, math.pi / 2)
+
+local function puckSize(s)
+	local d = math.min(s.X, s.Z)
+	return Vector3.new(s.Y, d, d) -- cylinders run along X, so X is the height
+end
+
+local function puckCFrame(head)
+	return CFrame.new(head.Position) * UPRIGHT
+end
+
 local function ensureCollider(head, targetSize)
 	local c = colliders[head]
+	local size = puckSize(targetSize)
 	if not c or not c.Parent then
 		c = Instance.new("Part")
 		c.Name = "HeadCollider"
+		c.Shape = Enum.PartType.Cylinder
 		c.Anchored = true
 		c.CanCollide = true
 		c.CanQuery = true
 		c.CanTouch = false
 		c.Transparency = 1
 		c.CastShadow = false
-		c.Size = targetSize
-		c.CFrame = head.CFrame
+		c.Size = size
+		c.CFrame = puckCFrame(head)
 		c.Parent = colliderFolder
 		colliders[head] = c
 	end
-	if (c.Size - targetSize).Magnitude > 0.01 then
-		c.Size = targetSize
+	if (c.Size - size).Magnitude > 0.01 then
+		c.Size = size
 	end
 end
 
@@ -164,8 +178,9 @@ local function getHeadUnderfoot()
 
 	-- cast down from the middle of your body to just below your feet
 	local reach = hrp.Size.Y / 2 + hum.HipHeight + 3
+	if hum.FloorMaterial == Enum.Material.Air then return nil, hrp end
 	local result = workspace:Raycast(hrp.Position, Vector3.new(0, -reach, 0), rayParams)
-	if not result then return nil, hrp end
+	if not result or result.Normal.Y < 0.7 then return nil, hrp end
 
 	for head, c in pairs(colliders) do
 		if c == result.Instance then
@@ -191,7 +206,7 @@ RunService.Heartbeat:Connect(function()
 				end
 			end
 
-			c.CFrame = head.CFrame
+			c.CFrame = puckCFrame(head)
 			lastHeadPos[head] = newPos
 		else
 			c:Destroy()
