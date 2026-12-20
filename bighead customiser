@@ -1,4 +1,4 @@
--- Big Head Customizer v6 (client-side, visual only)
+-- Big Head Customizer v7 (client-side, mobile + PC)
 -- Put this in StarterPlayer > StarterPlayerScripts as a LocalScript
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -287,12 +287,26 @@ gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 local frame = Instance.new("Frame")
 frame.Name = "Panel"
 frame.Size = UDim2.fromOffset(PANEL_W, FULL_H)
-frame.Position = UDim2.new(0, 24, 0.5, -FULL_H / 2)
+local isTouch = UserInputService.TouchEnabled
+if isTouch then
+	frame.Position = UDim2.fromOffset(12, 56) -- top-left, clear of the thumbstick and jump button
+else
+	frame.Position = UDim2.fromOffset(24, math.max((gui.AbsoluteSize.Y - FULL_H) / 2, 8))
+end
 frame.BackgroundColor3 = theme.bg
 frame.BorderSizePixel = 0
 frame.ClipsDescendants = true
 frame.Parent = gui
 round(frame, 14)
+
+-- shrink the panel on small phone screens
+local uiScale = Instance.new("UIScale")
+do
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	uiScale.Scale = isTouch and math.clamp(vp.Y / 480, 0.6, 1) or 1
+end
+uiScale.Parent = frame
 local frameStroke = outline(frame, theme.stroke, 1.5)
 gradient(frameStroke, theme.accent, theme.accent2, 45)
 
@@ -316,7 +330,7 @@ round(accentBar, 2)
 gradient(accentBar, theme.accent, theme.accent2, 90)
 
 label(header, "BIG HEAD", 26, 8, UDim2.new(1, -110, 0, 20), 20, 16, theme.text, Enum.Font.GothamBlack)
-label(header, "Customizer  •  RightShift to hide", 26, 28, UDim2.new(1, -110, 0, 14), 14, 11, theme.sub, Enum.Font.Gotham)
+label(header, (UserInputService.KeyboardEnabled and "Customizer  •  RightShift to hide" or "Customizer  •  tap BH to hide"), 26, 28, UDim2.new(1, -110, 0, 14), 14, 11, theme.sub, Enum.Font.Gotham)
 
 local function headerButton(text, xFromRight)
 	local b = Instance.new("TextButton")
@@ -345,12 +359,13 @@ end
 local minBtn = headerButton("–", -12)
 local resetBtn = headerButton("↺", -46)
 
--- Dragging by the header
+-- Dragging by the header (mouse or finger), kept on screen
 do
-	local dragging, dragStart, startPos = false, nil, nil
+	local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
 	header.InputBegan:Connect(function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
+			dragInput = i
 			dragStart = i.Position
 			startPos = frame.Position
 			i.Changed:Connect(function()
@@ -359,9 +374,14 @@ do
 		end
 	end)
 	UserInputService.InputChanged:Connect(function(i)
-		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		if dragging and (i == dragInput or i.UserInputType == Enum.UserInputType.MouseMovement) then
 			local d = i.Position - dragStart
-			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+			local maxX = math.max(gui.AbsoluteSize.X - frame.AbsoluteSize.X, 0)
+			local maxY = math.max(gui.AbsoluteSize.Y - frame.AbsoluteSize.Y, 0)
+			frame.Position = UDim2.fromOffset(
+				math.clamp(startPos.X.Offset + d.X, 0, maxX),
+				math.clamp(startPos.Y.Offset + d.Y, 0, maxY)
+			)
 		end
 	end)
 end
@@ -410,8 +430,8 @@ local function makeSlider(card, minV, maxV, startV, onChange)
 	local hit = Instance.new("Frame")
 	hit.BackgroundTransparency = 1
 	hit.Active = true
-	hit.Position = UDim2.fromOffset(14, 40)
-	hit.Size = UDim2.new(1, -28, 0, 28)
+	hit.Position = UDim2.fromOffset(14, 36)
+	hit.Size = UDim2.new(1, -28, 0, 36)
 	hit.Parent = card
 
 	local bar = Instance.new("Frame")
@@ -442,7 +462,7 @@ local function makeSlider(card, minV, maxV, startV, onChange)
 	round(knob, 10)
 	outline(knob, theme.accent, 3)
 
-	local dragging = false
+	local dragging, dragInput = false, nil
 	local function setAlpha(a)
 		fill.Size = UDim2.fromScale(a, 1)
 		knob.Position = UDim2.fromScale(a, 0.5)
@@ -456,17 +476,18 @@ local function makeSlider(card, minV, maxV, startV, onChange)
 	hit.InputBegan:Connect(function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
+			dragInput = i
 			TweenService:Create(knob, TweenInfo.new(0.1), { Size = UDim2.fromOffset(24, 24) }):Play()
 			fromX(i.Position.X)
 		end
 	end)
 	UserInputService.InputChanged:Connect(function(i)
-		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		if dragging and (i == dragInput or i.UserInputType == Enum.UserInputType.MouseMovement) then
 			fromX(i.Position.X)
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(i)
-		if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+		if dragging and (i == dragInput or i.UserInputType == Enum.UserInputType.MouseButton1) then
 			dragging = false
 			TweenService:Create(knob, TweenInfo.new(0.1), { Size = UDim2.fromOffset(20, 20) }):Play()
 		end
@@ -598,8 +619,33 @@ end)
 UserInputService.InputBegan:Connect(function(input, processed)
 	if processed then return end
 	if input.KeyCode == Enum.KeyCode.RightShift then
-		gui.Enabled = not gui.Enabled
+		frame.Visible = not frame.Visible
 	end
+end)
+
+-- On-screen show/hide button (works on mobile and PC)
+local toggleGui = Instance.new("ScreenGui")
+toggleGui.Name = "BigHeadToggle"
+toggleGui.ResetOnSpawn = false
+toggleGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.AnchorPoint = Vector2.new(1, 0.5)
+toggleBtn.Position = UDim2.new(1, -12, 0.5, 0)
+toggleBtn.Size = UDim2.fromOffset(isTouch and 48 or 42, isTouch and 48 or 42)
+toggleBtn.BackgroundColor3 = Color3.new(1, 1, 1)
+toggleBtn.AutoButtonColor = true
+toggleBtn.Text = "BH"
+toggleBtn.TextColor3 = Color3.new(1, 1, 1)
+toggleBtn.Font = Enum.Font.GothamBlack
+toggleBtn.TextSize = 15
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Parent = toggleGui
+round(toggleBtn, 24)
+gradient(toggleBtn, theme.accent, theme.accent2, 45)
+outline(toggleBtn, Color3.new(1, 1, 1), 1.5, 0.6)
+toggleBtn.MouseButton1Click:Connect(function()
+	frame.Visible = not frame.Visible
 end)
 
 ----------------------------------------------------------------
