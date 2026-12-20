@@ -1,0 +1,618 @@
+-- Big Head Customizer v5 (client-side, visual only)
+-- Put this in StarterPlayer > StarterPlayerScripts as a LocalScript
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+
+local settings = {
+	size = 1,          -- 1 (normal) to 5 (biggest)
+	transparency = 0,  -- 0 (solid) to 1 (invisible)
+	includeSelf = true,
+}
+
+-- [head] = {size = originalPartSize, headScale = originalHeadScale, meshScale = originalMeshScale}
+local originals = setmetatable({}, { __mode = "k" })
+-- [head] = collider part (lives OUTSIDE the character, so nothing fights it)
+local colliders = {}
+
+local colliderFolder = Instance.new("Folder")
+colliderFolder.Name = "BigHeadColliders"
+colliderFolder.Parent = workspace
+
+----------------------------------------------------------------
+-- Colliders (solid invisible blocks that follow the heads)
+----------------------------------------------------------------
+local function removeCollider(head)
+	local c = colliders[head]
+	if c then
+		c:Destroy()
+		colliders[head] = nil
+	end
+end
+
+local function ensureCollider(head, targetSize)
+	local c = colliders[head]
+	if not c or not c.Parent then
+		c = Instance.new("Part")
+		c.Name = "HeadCollider"
+		c.Anchored = true
+		c.CanCollide = true
+		c.CanQuery = true
+		c.CanTouch = false
+		c.Transparency = 1
+		c.CastShadow = false
+		c.Size = targetSize
+		c.CFrame = head.CFrame
+		c.Parent = colliderFolder
+		colliders[head] = c
+	end
+	if (c.Size - targetSize).Magnitude > 0.01 then
+		c.Size = targetSize
+	end
+end
+
+----------------------------------------------------------------
+-- Head logic (safe to call over and over, it never stacks)
+----------------------------------------------------------------
+local function resetCharacter(char)
+	local head = char and char:FindFirstChild("Head")
+	local o = head and originals[head]
+	if not o then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local hs = hum and hum:FindFirstChild("HeadScale")
+	if hs and o.headScale then hs.Value = o.headScale end
+	local mesh = head:FindFirstChildOfClass("SpecialMesh")
+	if mesh and o.meshScale then mesh.Scale = o.meshScale end
+	head.Transparency = 0
+	for _, d in ipairs(head:GetChildren()) do
+		if d:IsA("Decal") then d.Transparency = 0 end
+	end
+	removeCollider(head)
+end
+
+local function applyToCharacter(char)
+	if not char then return 0 end
+	local head = char:FindFirstChild("Head")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not (head and hum) then return 0 end
+
+	if hum.Health <= 0 then
+		removeCollider(head)
+		return 0
+	end
+
+	local plr = Players:GetPlayerFromCharacter(char)
+	local isSelf = (plr == LocalPlayer)
+
+	local o = originals[head]
+	if not o then
+		o = {}
+		originals[head] = o
+	end
+
+	local colliderSize = nil
+	local headScale = hum:FindFirstChild("HeadScale")
+
+	if headScale and headScale:IsA("NumberValue") then
+		-- R15: remember the true original ONCE, then always set an exact target
+		o.headScale = o.headScale or headScale.Value
+		local target = o.headScale * settings.size
+		if math.abs(headScale.Value - target) > 0.001 then
+			headScale.Value = target
+		end
+		colliderSize = head.Size -- the real, current size of the head
+	else
+		-- R6 or heads with a SpecialMesh
+		local mesh = head:FindFirstChildOfClass("SpecialMesh")
+		o.size = o.size or head.Size
+		if mesh then
+			o.meshScale = o.meshScale or mesh.Scale
+			local target = o.meshScale * settings.size
+			if (mesh.Scale - target).Magnitude > 0.001 then
+				mesh.Scale = target
+			end
+		end
+		colliderSize = o.size * settings.size
+	end
+
+	-- Transparency
+	if math.abs(head.Transparency - settings.transparency) > 0.001 then
+		head.Transparency = settings.transparency
+	end
+	for _, d in ipairs(head:GetChildren()) do
+		if d:IsA("Decal") and math.abs(d.Transparency - settings.transparency) > 0.001 then
+			d.Transparency = settings.transparency
+		end
+	end
+
+	-- Solid block so you can stand on OTHER players' big heads
+	if isSelf or settings.size <= 1.01 then
+		removeCollider(head)
+	else
+		ensureCollider(head, colliderSize)
+	end
+
+	return 1
+end
+
+local function applyAll()
+	local count = 0
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer or settings.includeSelf then
+			count += applyToCharacter(plr.Character)
+		else
+			resetCharacter(plr.Character)
+		end
+	end
+	return count
+end
+
+-- Keep every collider glued to its head, and carry you along when you stand on one
+local lastHeadPos = setmetatable({}, { __mode = "k" }) -- [head] = position last frame
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Include
+rayParams.FilterDescendantsInstances = { colliderFolder }
+
+local function getHeadUnderfoot()
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (hrp and hum) then return nil, nil end
+
+	-- cast down from the middle of your body to just below your feet
+	local reach = hrp.Size.Y / 2 + hum.HipHeight + 3
+	local result = workspace:Raycast(hrp.Position, Vector3.new(0, -reach, 0), rayParams)
+	if not result then return nil, hrp end
+
+	for head, c in pairs(colliders) do
+		if c == result.Instance then
+			return head, hrp
+		end
+	end
+	return nil, hrp
+end
+
+RunService.Heartbeat:Connect(function()
+	local standingOn, hrp = getHeadUnderfoot()
+
+	for head, c in pairs(colliders) do
+		if head:IsDescendantOf(workspace) and c.Parent then
+			local newPos = head.Position
+			local oldPos = lastHeadPos[head]
+
+			-- you're standing on this head and it moved: move with it
+			if head == standingOn and hrp and oldPos then
+				local delta = newPos - oldPos
+				if delta.Magnitude < 20 then -- ignore teleports/respawns
+					hrp.CFrame = hrp.CFrame + delta
+				end
+			end
+
+			c.CFrame = head.CFrame
+			lastHeadPos[head] = newPos
+		else
+			c:Destroy()
+			colliders[head] = nil
+			lastHeadPos[head] = nil
+		end
+	end
+end)
+
+----------------------------------------------------------------
+-- UI
+----------------------------------------------------------------
+local TweenService = game:GetService("TweenService")
+
+local theme = {
+	bg = Color3.fromRGB(17, 18, 25),
+	header = Color3.fromRGB(24, 26, 38),
+	card = Color3.fromRGB(27, 29, 41),
+	track = Color3.fromRGB(13, 14, 20),
+	stroke = Color3.fromRGB(52, 56, 78),
+	text = Color3.fromRGB(240, 242, 250),
+	sub = Color3.fromRGB(144, 150, 176),
+	accent = Color3.fromRGB(104, 126, 255),
+	accent2 = Color3.fromRGB(176, 104, 255),
+	good = Color3.fromRGB(76, 222, 138),
+	bad = Color3.fromRGB(255, 98, 112),
+}
+
+local PANEL_W, HEADER_H, BODY_H = 300, 52, 300
+local FULL_H = HEADER_H + BODY_H
+
+local function round(inst, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r)
+	c.Parent = inst
+	return c
+end
+
+local function outline(inst, color, thickness, transparency)
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = thickness or 1
+	s.Transparency = transparency or 0
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = inst
+	return s
+end
+
+local function gradient(inst, c1, c2, rotation)
+	local g = Instance.new("UIGradient")
+	g.Color = ColorSequence.new(c1, c2)
+	g.Rotation = rotation or 0
+	g.Parent = inst
+	return g
+end
+
+local function label(parent, text, x, y, w, h, size, color, font, align)
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.Position = UDim2.fromOffset(x, y)
+	l.Size = w
+	l.Text = text
+	l.TextColor3 = color or theme.text
+	l.Font = font or Enum.Font.GothamMedium
+	l.TextSize = size or 13
+	l.TextXAlignment = align or Enum.TextXAlignment.Left
+	l.Parent = parent
+	if h then l.Size = UDim2.new(w.X.Scale, w.X.Offset, 0, h) end
+	return l
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "BigHeadUI"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Name = "Panel"
+frame.Size = UDim2.fromOffset(PANEL_W, FULL_H)
+frame.Position = UDim2.new(0, 24, 0.5, -FULL_H / 2)
+frame.BackgroundColor3 = theme.bg
+frame.BorderSizePixel = 0
+frame.ClipsDescendants = true
+frame.Parent = gui
+round(frame, 14)
+local frameStroke = outline(frame, theme.stroke, 1.5)
+gradient(frameStroke, theme.accent, theme.accent2, 45)
+
+-- Header (drag handle)
+local header = Instance.new("Frame")
+header.Name = "Header"
+header.Size = UDim2.new(1, 0, 0, HEADER_H)
+header.BackgroundColor3 = theme.header
+header.BorderSizePixel = 0
+header.Active = true
+header.Parent = frame
+gradient(header, Color3.fromRGB(255, 255, 255), Color3.fromRGB(205, 205, 225), 90)
+
+local accentBar = Instance.new("Frame")
+accentBar.Size = UDim2.fromOffset(4, 26)
+accentBar.Position = UDim2.fromOffset(14, 13)
+accentBar.BorderSizePixel = 0
+accentBar.BackgroundColor3 = Color3.new(1, 1, 1)
+accentBar.Parent = header
+round(accentBar, 2)
+gradient(accentBar, theme.accent, theme.accent2, 90)
+
+label(header, "BIG HEAD", 26, 8, UDim2.new(1, -110, 0, 20), 20, 16, theme.text, Enum.Font.GothamBlack)
+label(header, "Customizer  •  RightShift to hide", 26, 28, UDim2.new(1, -110, 0, 14), 14, 11, theme.sub, Enum.Font.Gotham)
+
+local function headerButton(text, xFromRight)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.fromOffset(28, 28)
+	b.AnchorPoint = Vector2.new(1, 0.5)
+	b.Position = UDim2.new(1, xFromRight, 0.5, 0)
+	b.BackgroundColor3 = theme.card
+	b.AutoButtonColor = false
+	b.Text = text
+	b.TextColor3 = theme.sub
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 16
+	b.BorderSizePixel = 0
+	b.Parent = header
+	round(b, 8)
+	outline(b, theme.stroke, 1)
+	b.MouseEnter:Connect(function()
+		TweenService:Create(b, TweenInfo.new(0.12), { BackgroundColor3 = theme.stroke, TextColor3 = theme.text }):Play()
+	end)
+	b.MouseLeave:Connect(function()
+		TweenService:Create(b, TweenInfo.new(0.12), { BackgroundColor3 = theme.card, TextColor3 = theme.sub }):Play()
+	end)
+	return b
+end
+
+local minBtn = headerButton("–", -12)
+local resetBtn = headerButton("↺", -46)
+
+-- Dragging by the header
+do
+	local dragging, dragStart, startPos = false, nil, nil
+	header.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = i.Position
+			startPos = frame.Position
+			i.Changed:Connect(function()
+				if i.UserInputState == Enum.UserInputState.End then dragging = false end
+			end)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			local d = i.Position - dragStart
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+end
+
+-- Body
+local body = Instance.new("Frame")
+body.Name = "Body"
+body.BackgroundTransparency = 1
+body.Position = UDim2.fromOffset(0, HEADER_H)
+body.Size = UDim2.new(1, 0, 0, BODY_H)
+body.Parent = frame
+
+local function makeCard(y, h)
+	local c = Instance.new("Frame")
+	c.Position = UDim2.fromOffset(12, y)
+	c.Size = UDim2.new(1, -24, 0, h)
+	c.BackgroundColor3 = theme.card
+	c.BorderSizePixel = 0
+	c.Parent = body
+	round(c, 10)
+	outline(c, theme.stroke, 1, 0.4)
+	return c
+end
+
+local function makePill(card, text)
+	local pill = Instance.new("Frame")
+	pill.AnchorPoint = Vector2.new(1, 0)
+	pill.Position = UDim2.new(1, -12, 0, 10)
+	pill.Size = UDim2.fromOffset(58, 22)
+	pill.BackgroundColor3 = theme.track
+	pill.BorderSizePixel = 0
+	pill.Parent = card
+	round(pill, 7)
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.Size = UDim2.fromScale(1, 1)
+	l.Text = text
+	l.TextColor3 = theme.accent
+	l.Font = Enum.Font.GothamBold
+	l.TextSize = 13
+	l.Parent = pill
+	return l
+end
+
+local function makeSlider(card, minV, maxV, startV, onChange)
+	local hit = Instance.new("Frame")
+	hit.BackgroundTransparency = 1
+	hit.Active = true
+	hit.Position = UDim2.fromOffset(14, 40)
+	hit.Size = UDim2.new(1, -28, 0, 28)
+	hit.Parent = card
+
+	local bar = Instance.new("Frame")
+	bar.AnchorPoint = Vector2.new(0, 0.5)
+	bar.Position = UDim2.new(0, 0, 0.5, 0)
+	bar.Size = UDim2.new(1, 0, 0, 8)
+	bar.BackgroundColor3 = theme.track
+	bar.BorderSizePixel = 0
+	bar.Parent = hit
+	round(bar, 4)
+
+	local fill = Instance.new("Frame")
+	fill.BackgroundColor3 = Color3.new(1, 1, 1)
+	fill.BorderSizePixel = 0
+	fill.Size = UDim2.fromScale(0, 1)
+	fill.Parent = bar
+	round(fill, 4)
+	gradient(fill, theme.accent, theme.accent2, 0)
+
+	local knob = Instance.new("Frame")
+	knob.AnchorPoint = Vector2.new(0.5, 0.5)
+	knob.Size = UDim2.fromOffset(20, 20)
+	knob.Position = UDim2.fromScale(0, 0.5)
+	knob.BackgroundColor3 = Color3.new(1, 1, 1)
+	knob.BorderSizePixel = 0
+	knob.ZIndex = 2
+	knob.Parent = bar
+	round(knob, 10)
+	outline(knob, theme.accent, 3)
+
+	local dragging = false
+	local function setAlpha(a)
+		fill.Size = UDim2.fromScale(a, 1)
+		knob.Position = UDim2.fromScale(a, 0.5)
+	end
+	local function fromX(x)
+		local a = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+		setAlpha(a)
+		onChange(minV + (maxV - minV) * a)
+	end
+
+	hit.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			TweenService:Create(knob, TweenInfo.new(0.1), { Size = UDim2.fromOffset(24, 24) }):Play()
+			fromX(i.Position.X)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			fromX(i.Position.X)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+			dragging = false
+			TweenService:Create(knob, TweenInfo.new(0.1), { Size = UDim2.fromOffset(20, 20) }):Play()
+		end
+	end)
+
+	setAlpha((startV - minV) / (maxV - minV))
+
+	-- lets other code (the reset button) move the slider
+	return function(v)
+		setAlpha((v - minV) / (maxV - minV))
+		onChange(v)
+	end
+end
+
+-- Size card
+local sizeCard = makeCard(10, 78)
+label(sizeCard, "Head Size", 14, 10, UDim2.new(1, -90, 0, 22), 22, 14, theme.text, Enum.Font.GothamBold)
+local sizeValue = makePill(sizeCard, "1.0x")
+label(sizeCard, "1 = normal", 14, 58, UDim2.new(0.5, 0, 0, 14), 14, 10, theme.sub, Enum.Font.Gotham)
+label(sizeCard, "5 = biggest", 0, 58, UDim2.new(1, -14, 0, 14), 14, 10, theme.sub, Enum.Font.Gotham, Enum.TextXAlignment.Right)
+local setSize = makeSlider(sizeCard, 1, 5, 1, function(v)
+	settings.size = math.floor(v * 10 + 0.5) / 10
+	sizeValue.Text = ("%.1fx"):format(settings.size)
+	applyAll()
+end)
+
+-- Transparency card
+local transCard = makeCard(98, 78)
+label(transCard, "Head Transparency", 14, 10, UDim2.new(1, -90, 0, 22), 22, 14, theme.text, Enum.Font.GothamBold)
+local transValue = makePill(transCard, "0%")
+label(transCard, "solid", 14, 58, UDim2.new(0.5, 0, 0, 14), 14, 10, theme.sub, Enum.Font.Gotham)
+label(transCard, "invisible", 0, 58, UDim2.new(1, -14, 0, 14), 14, 10, theme.sub, Enum.Font.Gotham, Enum.TextXAlignment.Right)
+local setTrans = makeSlider(transCard, 0, 1, 0, function(v)
+	settings.transparency = math.floor(v * 100 + 0.5) / 100
+	transValue.Text = ("%d%%"):format(math.floor(settings.transparency * 100 + 0.5))
+	applyAll()
+end)
+
+-- Toggle card
+local toggleCard = makeCard(186, 44)
+label(toggleCard, "Affect my own head", 14, 0, UDim2.new(1, -80, 1, 0), 44, 13, theme.text, Enum.Font.GothamMedium)
+
+local switch = Instance.new("TextButton")
+switch.AnchorPoint = Vector2.new(1, 0.5)
+switch.Position = UDim2.new(1, -12, 0.5, 0)
+switch.Size = UDim2.fromOffset(46, 26)
+switch.Text = ""
+switch.AutoButtonColor = false
+switch.BorderSizePixel = 0
+switch.Parent = toggleCard
+round(switch, 13)
+
+local switchKnob = Instance.new("Frame")
+switchKnob.AnchorPoint = Vector2.new(0, 0.5)
+switchKnob.Size = UDim2.fromOffset(20, 20)
+switchKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+switchKnob.BorderSizePixel = 0
+switchKnob.Parent = switch
+round(switchKnob, 10)
+
+local function paintSwitch(animate)
+	local on = settings.includeSelf
+	local props = { BackgroundColor3 = on and theme.accent or theme.track }
+	local kprops = { Position = on and UDim2.new(1, -23, 0.5, 0) or UDim2.new(0, 3, 0.5, 0) }
+	if animate then
+		TweenService:Create(switch, TweenInfo.new(0.15), props):Play()
+		TweenService:Create(switchKnob, TweenInfo.new(0.15), kprops):Play()
+	else
+		switch.BackgroundColor3 = props.BackgroundColor3
+		switchKnob.Position = kprops.Position
+	end
+end
+paintSwitch(false)
+switch.MouseButton1Click:Connect(function()
+	settings.includeSelf = not settings.includeSelf
+	paintSwitch(true)
+	applyAll()
+end)
+
+-- Status card
+local statusCard = makeCard(240, 52)
+local statusDot = Instance.new("Frame")
+statusDot.Position = UDim2.fromOffset(14, 21)
+statusDot.Size = UDim2.fromOffset(10, 10)
+statusDot.BackgroundColor3 = theme.sub
+statusDot.BorderSizePixel = 0
+statusDot.Parent = statusCard
+round(statusDot, 5)
+
+local status = label(statusCard, "Starting...", 34, 0, UDim2.new(1, -46, 1, 0), 52, 12, theme.sub, Enum.Font.Gotham)
+status.RichText = true
+status.TextWrapped = true
+
+local function refreshStatus()
+	local count = applyAll()
+	local solid = 0
+	for _ in pairs(colliders) do solid += 1 end
+	local sample = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Head")
+	local actual = sample and sample.Transparency or 0
+	local ok = count > 0
+	statusDot.BackgroundColor3 = ok and theme.good or theme.bad
+	status.Text = ("<font color=\"#F0F2FA\"><b>%s</b></font>\nHeads: %d   •   Solid: %d   •   Your head: %.2f")
+		:format(ok and "Working" or "No heads found", count, solid, actual)
+end
+
+-- Minimize / reset / hide
+local minimized = false
+minBtn.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	minBtn.Text = minimized and "+" or "–"
+	local info = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	if minimized then
+		local tw = TweenService:Create(frame, info, { Size = UDim2.fromOffset(PANEL_W, HEADER_H) })
+		tw:Play()
+		tw.Completed:Connect(function()
+			if minimized then body.Visible = false end
+		end)
+	else
+		body.Visible = true
+		TweenService:Create(frame, info, { Size = UDim2.fromOffset(PANEL_W, FULL_H) }):Play()
+	end
+end)
+
+resetBtn.MouseButton1Click:Connect(function()
+	setSize(1)
+	setTrans(0)
+end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then return end
+	if input.KeyCode == Enum.KeyCode.RightShift then
+		gui.Enabled = not gui.Enabled
+	end
+end)
+
+----------------------------------------------------------------
+-- Keep applying to new/respawned players
+----------------------------------------------------------------
+local function hook(plr)
+	plr.CharacterRemoving:Connect(function(char)
+		local head = char:FindFirstChild("Head")
+		if head then removeCollider(head) end
+	end)
+	plr.CharacterAdded:Connect(function(char)
+		char:WaitForChild("Humanoid")
+		char:WaitForChild("Head")
+		task.wait(0.5)
+		applyToCharacter(char)
+	end)
+end
+for _, p in ipairs(Players:GetPlayers()) do hook(p) end
+Players.PlayerAdded:Connect(hook)
+
+-- Re-check once a second (safe: it only changes things that differ)
+local t = 0
+RunService.Heartbeat:Connect(function(dt)
+	t += dt
+	if t >= 1 then
+		t = 0
+		refreshStatus()
+	end
+end)
+
+refreshStatus()
