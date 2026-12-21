@@ -1,4 +1,4 @@
--- Big Head Customizer v7 (client-side, mobile + PC)
+-- Big Head Customizer v7 (client-side, visual only)
 -- Put this in StarterPlayer > StarterPlayerScripts as a LocalScript
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -7,7 +7,7 @@ local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 
 local settings = {
-	size = 1,          -- 1 (normal) to 5 (biggest)
+	size = 1,          -- 1 (normal) to 10 (biggest)
 	transparency = 0,  -- 0 (solid) to 1 (invisible)
 	includeSelf = true,
 }
@@ -67,6 +67,48 @@ local function ensureCollider(head, targetSize)
 	end
 end
 
+-- Name tag that draws on top of everything, so names show through big/invisible heads
+local function setNameTag(head, hum, plr, halfHeight, enabled)
+	local o = originals[head]
+	local tag = head:FindFirstChild("BigHeadNameTag")
+
+	if not enabled or not plr then
+		if tag then tag:Destroy() end
+		if o and o.displayType then
+			hum.DisplayDistanceType = o.displayType
+			o.displayType = nil
+		end
+		return
+	end
+
+	-- hide Roblox's own name (it gets buried inside a big head)
+	if o and not o.displayType then o.displayType = hum.DisplayDistanceType end
+	hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+
+	if not tag then
+		tag = Instance.new("BillboardGui")
+		tag.Name = "BigHeadNameTag"
+		tag.AlwaysOnTop = true
+		tag.Size = UDim2.fromOffset(220, 36)
+		tag.MaxDistance = 1000
+		tag.ResetOnSpawn = false
+		tag.Adornee = head
+
+		local l = Instance.new("TextLabel")
+		l.BackgroundTransparency = 1
+		l.Size = UDim2.fromScale(1, 1)
+		l.Text = plr.DisplayName
+		l.TextColor3 = Color3.new(1, 1, 1)
+		l.TextStrokeTransparency = 0.3
+		l.Font = Enum.Font.GothamBold
+		l.TextSize = 18
+		l.Parent = tag
+
+		tag.Parent = head
+	end
+	tag.StudsOffsetWorldSpace = Vector3.new(0, halfHeight + 1.5, 0)
+end
+
 ----------------------------------------------------------------
 -- Head logic (safe to call over and over, it never stacks)
 ----------------------------------------------------------------
@@ -83,6 +125,7 @@ local function resetCharacter(char)
 	for _, d in ipairs(head:GetChildren()) do
 		if d:IsA("Decal") then d.Transparency = 0 end
 	end
+	setNameTag(head, hum, nil, 0, false)
 	removeCollider(head)
 end
 
@@ -147,6 +190,9 @@ local function applyToCharacter(char)
 	else
 		ensureCollider(head, colliderSize)
 	end
+
+	local needTag = (not isSelf) and (settings.size > 1.01 or settings.transparency > 0.01)
+	setNameTag(head, hum, plr, colliderSize.Y / 2, needTag)
 
 	return 1
 end
@@ -287,26 +333,12 @@ gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 local frame = Instance.new("Frame")
 frame.Name = "Panel"
 frame.Size = UDim2.fromOffset(PANEL_W, FULL_H)
-local isTouch = UserInputService.TouchEnabled
-if isTouch then
-	frame.Position = UDim2.fromOffset(12, 56) -- top-left, clear of the thumbstick and jump button
-else
-	frame.Position = UDim2.fromOffset(24, math.max((gui.AbsoluteSize.Y - FULL_H) / 2, 8))
-end
+frame.Position = UDim2.new(0, 24, 0.5, -FULL_H / 2)
 frame.BackgroundColor3 = theme.bg
 frame.BorderSizePixel = 0
 frame.ClipsDescendants = true
 frame.Parent = gui
 round(frame, 14)
-
--- shrink the panel on small phone screens
-local uiScale = Instance.new("UIScale")
-do
-	local cam = workspace.CurrentCamera
-	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-	uiScale.Scale = isTouch and math.clamp(vp.Y / 480, 0.6, 1) or 1
-end
-uiScale.Parent = frame
 local frameStroke = outline(frame, theme.stroke, 1.5)
 gradient(frameStroke, theme.accent, theme.accent2, 45)
 
@@ -330,7 +362,7 @@ round(accentBar, 2)
 gradient(accentBar, theme.accent, theme.accent2, 90)
 
 label(header, "BIG HEAD", 26, 8, UDim2.new(1, -110, 0, 20), 20, 16, theme.text, Enum.Font.GothamBlack)
-label(header, (UserInputService.KeyboardEnabled and "Customizer  •  RightShift to hide" or "Customizer  •  tap BH to hide"), 26, 28, UDim2.new(1, -110, 0, 14), 14, 11, theme.sub, Enum.Font.Gotham)
+label(header, "Customizer  •  RightShift to hide", 26, 28, UDim2.new(1, -110, 0, 14), 14, 11, theme.sub, Enum.Font.Gotham)
 
 local function headerButton(text, xFromRight)
 	local b = Instance.new("TextButton")
@@ -359,13 +391,12 @@ end
 local minBtn = headerButton("–", -12)
 local resetBtn = headerButton("↺", -46)
 
--- Dragging by the header (mouse or finger), kept on screen
+-- Dragging by the header
 do
-	local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
+	local dragging, dragStart, startPos = false, nil, nil
 	header.InputBegan:Connect(function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
-			dragInput = i
 			dragStart = i.Position
 			startPos = frame.Position
 			i.Changed:Connect(function()
@@ -374,14 +405,9 @@ do
 		end
 	end)
 	UserInputService.InputChanged:Connect(function(i)
-		if dragging and (i == dragInput or i.UserInputType == Enum.UserInputType.MouseMovement) then
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
 			local d = i.Position - dragStart
-			local maxX = math.max(gui.AbsoluteSize.X - frame.AbsoluteSize.X, 0)
-			local maxY = math.max(gui.AbsoluteSize.Y - frame.AbsoluteSize.Y, 0)
-			frame.Position = UDim2.fromOffset(
-				math.clamp(startPos.X.Offset + d.X, 0, maxX),
-				math.clamp(startPos.Y.Offset + d.Y, 0, maxY)
-			)
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
 		end
 	end)
 end
@@ -430,8 +456,8 @@ local function makeSlider(card, minV, maxV, startV, onChange)
 	local hit = Instance.new("Frame")
 	hit.BackgroundTransparency = 1
 	hit.Active = true
-	hit.Position = UDim2.fromOffset(14, 36)
-	hit.Size = UDim2.new(1, -28, 0, 36)
+	hit.Position = UDim2.fromOffset(14, 40)
+	hit.Size = UDim2.new(1, -28, 0, 28)
 	hit.Parent = card
 
 	local bar = Instance.new("Frame")
@@ -462,7 +488,7 @@ local function makeSlider(card, minV, maxV, startV, onChange)
 	round(knob, 10)
 	outline(knob, theme.accent, 3)
 
-	local dragging, dragInput = false, nil
+	local dragging = false
 	local function setAlpha(a)
 		fill.Size = UDim2.fromScale(a, 1)
 		knob.Position = UDim2.fromScale(a, 0.5)
@@ -476,18 +502,17 @@ local function makeSlider(card, minV, maxV, startV, onChange)
 	hit.InputBegan:Connect(function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
-			dragInput = i
 			TweenService:Create(knob, TweenInfo.new(0.1), { Size = UDim2.fromOffset(24, 24) }):Play()
 			fromX(i.Position.X)
 		end
 	end)
 	UserInputService.InputChanged:Connect(function(i)
-		if dragging and (i == dragInput or i.UserInputType == Enum.UserInputType.MouseMovement) then
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
 			fromX(i.Position.X)
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(i)
-		if dragging and (i == dragInput or i.UserInputType == Enum.UserInputType.MouseButton1) then
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
 			dragging = false
 			TweenService:Create(knob, TweenInfo.new(0.1), { Size = UDim2.fromOffset(20, 20) }):Play()
 		end
@@ -507,8 +532,8 @@ local sizeCard = makeCard(10, 78)
 label(sizeCard, "Head Size", 14, 10, UDim2.new(1, -90, 0, 22), 22, 14, theme.text, Enum.Font.GothamBold)
 local sizeValue = makePill(sizeCard, "1.0x")
 label(sizeCard, "1 = normal", 14, 58, UDim2.new(0.5, 0, 0, 14), 14, 10, theme.sub, Enum.Font.Gotham)
-label(sizeCard, "5 = biggest", 0, 58, UDim2.new(1, -14, 0, 14), 14, 10, theme.sub, Enum.Font.Gotham, Enum.TextXAlignment.Right)
-local setSize = makeSlider(sizeCard, 1, 5, 1, function(v)
+label(sizeCard, "10 = biggest", 0, 58, UDim2.new(1, -14, 0, 14), 14, 10, theme.sub, Enum.Font.Gotham, Enum.TextXAlignment.Right)
+local setSize = makeSlider(sizeCard, 1, 10, 1, function(v)
 	settings.size = math.floor(v * 10 + 0.5) / 10
 	sizeValue.Text = ("%.1fx"):format(settings.size)
 	applyAll()
@@ -619,33 +644,8 @@ end)
 UserInputService.InputBegan:Connect(function(input, processed)
 	if processed then return end
 	if input.KeyCode == Enum.KeyCode.RightShift then
-		frame.Visible = not frame.Visible
+		gui.Enabled = not gui.Enabled
 	end
-end)
-
--- On-screen show/hide button (works on mobile and PC)
-local toggleGui = Instance.new("ScreenGui")
-toggleGui.Name = "BigHeadToggle"
-toggleGui.ResetOnSpawn = false
-toggleGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
-
-local toggleBtn = Instance.new("TextButton")
-toggleBtn.AnchorPoint = Vector2.new(1, 0.5)
-toggleBtn.Position = UDim2.new(1, -12, 0.5, 0)
-toggleBtn.Size = UDim2.fromOffset(isTouch and 48 or 42, isTouch and 48 or 42)
-toggleBtn.BackgroundColor3 = Color3.new(1, 1, 1)
-toggleBtn.AutoButtonColor = true
-toggleBtn.Text = "BH"
-toggleBtn.TextColor3 = Color3.new(1, 1, 1)
-toggleBtn.Font = Enum.Font.GothamBlack
-toggleBtn.TextSize = 15
-toggleBtn.BorderSizePixel = 0
-toggleBtn.Parent = toggleGui
-round(toggleBtn, 24)
-gradient(toggleBtn, theme.accent, theme.accent2, 45)
-outline(toggleBtn, Color3.new(1, 1, 1), 1.5, 0.6)
-toggleBtn.MouseButton1Click:Connect(function()
-	frame.Visible = not frame.Visible
 end)
 
 ----------------------------------------------------------------
